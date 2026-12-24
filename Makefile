@@ -25,7 +25,7 @@ BIN_DIR   := bin
 SRC_DIRS := $(shell find $(SRC_DIR) -type d -not -path '*/.*')
 INCS := $(foreach inc, $(SRC_DIRS), -I$(inc))
 SRCS := $(foreach inc, $(SRC_DIRS), $(wildcard $(inc)/*.cpp))
-OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
+OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/src/%.o,$(SRCS))
 
 MAINS := $(wildcard $(MAIN_DIR)/*.cpp)
 MAIN_OBJS := $(patsubst $(MAIN_DIR)/%.cpp,$(BUILD_DIR)/main/%.o,$(MAINS))
@@ -33,19 +33,27 @@ PROGS := $(patsubst $(MAIN_DIR)/%.cpp,$(BIN_DIR)/%,$(MAINS))
 
 DEPS := $(OBJS:.o=.d) $(MAIN_OBJS:.o=.d)
 
+# Keep object files (don't let make delete them as "intermediate") so
+# incremental rebuilds only recompile what changed.
+.SECONDARY: $(OBJS) $(MAIN_OBJS)
+
 # --- targets ----------------------------------------------------------------
 
 .PHONY: all clean help compile-commands
 
 all: $(PROGS)
 
-# compile a shared object from src/
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)
+# compile a shared object from src/ (output under .build/src/, so it never
+# collides with .build/main/ entry-point objects — keeps the two pattern
+# rules non-overlapping so incremental rebuilds work)
+$(BUILD_DIR)/src/%.o: $(SRC_DIR)/%.cpp | $(BUILD_DIR)/src
+	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(INCS) -c $< -o $@
 
 # compile an entry-point object from main/ (kept separate so a main/ file
 # with the same basename as a src/ file doesn't collide)
 $(BUILD_DIR)/main/%.o: $(MAIN_DIR)/%.cpp | $(BUILD_DIR)/main
+	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(INCS) -c $< -o $@
 
 # link each program: its entry object + every object from src/
@@ -53,7 +61,7 @@ $(BIN_DIR)/%: $(BUILD_DIR)/main/%.o $(OBJS) | $(BIN_DIR)
 	$(CXX) $(LDFLAGS) $< $(OBJS) -o $@ $(LDLIBS)
 
 # order-only prerequisites: create output directories only when needed
-$(BUILD_DIR):
+$(BUILD_DIR)/src:
 	@mkdir -p $@
 
 $(BUILD_DIR)/main:
@@ -73,10 +81,10 @@ compile-commands: $(COMPILE_COMMANDS)
 
 $(COMPILE_COMMANDS): Makefile | $(BUILD_DIR) $(BIN_DIR)
 	@printf '[\n' > $@
-	@sep=""; \
+	@first=1; \
 	for f in $(SRCS) $(MAINS); do \
 	  case "$$f" in \
-	    src/*) rel="$${f#src/}"; obj="$(BUILD_DIR)/$${rel%.cpp}.o" ;; \
+	    src/*) rel="$${f#src/}"; obj="$(BUILD_DIR)/src/$${rel%.cpp}.o" ;; \
 	    main/*) rel="$${f#main/}"; obj="$(BUILD_DIR)/main/$${rel%.cpp}.o" ;; \
 	    *) obj="$(BUILD_DIR)/$${f%.cpp}.o" ;; \
 	  esac; \
@@ -84,8 +92,8 @@ $(COMPILE_COMMANDS): Makefile | $(BUILD_DIR) $(BIN_DIR)
 	  cmd="$(CXX) $(CXXFLAGS) $(INCS) -c $$f -o $$obj"; \
 	  esc_cmd="$$(printf '%s' "$$cmd" | sed 's/\\/\\\\/g; s/"/\\"/g')"; \
 	  esc_abs="$$(printf '%s' "$$abs" | sed 's/\\/\\\\/g; s/"/\\"/g')"; \
-	  printf '%s  {\n    "directory": "%s",\n    "command": "%s",\n    "file": "%s"\n  }' "$$sep" "$$(pwd)" "$$esc_cmd" "$$esc_abs" >> $@; \
-	  sep=",\n"; \
+	  if [ $$first -eq 1 ]; then first=0; else printf ',\n' >> $@; fi; \
+	  printf '  {\n    "directory": "%s",\n    "command": "%s",\n    "file": "%s"\n  }' "$$(pwd)" "$$esc_cmd" "$$esc_abs" >> $@; \
 	done; \
 	printf '\n]\n' >> $@
 
